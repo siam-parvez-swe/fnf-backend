@@ -5,6 +5,7 @@ const { hashToken } = require('./services/token'); const { sendNotification } = 
 
 const schema = z.object({ token: z.string().min(20).max(100), response: z.enum(['yes', 'no', 'need_time']) }).strict();
 const app = express();
+app.set('trust proxy', 1);
 app.disable('x-powered-by');
 app.use(helmet({ referrerPolicy: { policy: 'no-referrer' } }));
 app.use(cors({ origin: process.env.FRONTEND_URL, methods: ['POST'] }));
@@ -13,7 +14,7 @@ app.use('/api/', rateLimit({ windowMs: 15 * 60e3, limit: process.env.NODE_ENV ==
 app.use((req, res, next) => { res.set('Cache-Control', 'no-store'); next(); });
 app.get('/health', (_q, r) => r.json({ ok: true }));
 
-app.post('/api/proposal/respond', async (req, res) => {
+const respond = async (req, res) => {
   const p = schema.safeParse(req.body);
   if (!p.success) return res.status(400).json({ error: 'invalid_request' });
   const { token, response } = p.data;
@@ -31,7 +32,10 @@ app.post('/api/proposal/respond', async (req, res) => {
   if (!won) return res.status(409).json({ error: 'already_answered' });
 
   const doc = await ProposalResponse.create({ invitationId: inv._id, response }); // saved BEFORE email
-  sendNotification(doc).catch(() => {}); // failures retried by outbox job
+  await sendNotification(doc).catch(() => {}); // serverless: finish sending before replying
   res.json({ ok: true });
-});
+};
+
+app.post('/api/proposal/respond', (req, res, next) => respond(req, res).catch(next));
+app.use((err, _req, res, _next) => { console.error(err.message); res.status(500).json({ error: 'server_error' }); });
 module.exports = app;
